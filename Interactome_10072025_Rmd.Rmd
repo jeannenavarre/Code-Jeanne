@@ -1,0 +1,1554 @@
+---
+title: "Interactome MAIT cells 21_07_2025"
+output: html_document
+date: "2025-07-10"
+---
+# *Paramètres*
+
+## Librairies
+
+```{r message=FALSE, warning=FALSE}
+knitr::opts_chunk$set(message = FALSE, warning = FALSE)
+#setRepositories(ind = 1:2) #configuring R to check Bioconductor repositories will allow install.packages to work without first using BiocManager
+# bash : sudo apt-get install libhdf5-dev
+# install UMAP : reticulate::py_install(packages = 'umap-learn')
+# install.packages("hdf5r")
+# install.packages('Seurat')
+# devtools::install_github('chris-mcginnis-ucsf/DoubletFinder')
+# installer la version de développement de Seurat : devtools::install_github(repo = "satijalab/seurat", ref = "develop")
+
+library(knitr)
+library(nichenetr)
+library(edgeR) 
+library(tibble)
+library(patchwork)
+library(ggrepel)
+library(circlize)
+library(gridGraphics)
+library(purrr)
+library(tidyr)
+library(Seurat)
+library(harmony)
+library(dplyr)
+library(tidyverse)
+library(ggplot2)
+library(cowplot)
+library(openxlsx)
+library(readxl)
+# pour afficher de belles tables
+library(kableExtra) # afficher des tables mise au format publication
+library(DT) # pour afficher des tables interactives dans le Rmarkdown
+library(scales) #hue_pal()
+
+set.seed(123)
+```
+
+
+# *Nichenet Interactomes* {.tabset}
+
+```{r }
+
+library(nichenetr) #
+library(edgeR) #  
+library(tibble)
+library(patchwork)
+library(ggrepel)
+library(circlize) #
+library(gridGraphics)
+library(purrr)
+library(tidyr)
+library(ggplot2)
+library(dplyr)
+library(cowplot)
+library(openxlsx)
+#setwd("~/Documents/Single cell B6 CVB4")
+#allcells <- readRDS("touteslescellules.RDS")
+setwd("/Users/jeannenavarre/Documents/Single cell B6 CVB4/interactome/interactome sans Rb")
+allcells <- readRDS("ALL_CELLS_sansRb.RDS") # toutes les cell
+
+
+#allcells <- alldata.integrated
+
+# Charger la base de données NicheNet
+lr_network <- readRDS(url("https://zenodo.org/record/7074291/files/lr_network_mouse_21122021.rds"))
+ligand_target_matrix <- readRDS(url("https://zenodo.org/record/7074291/files/ligand_target_matrix_nsga2r_final_mouse.rds"))
+weighted_networks <- readRDS(url("https://zenodo.org/record/7074291/files/weighted_networks_nsga2r_final_mouse.rds"))
+
+lr_network <- lr_network %>% distinct(from, to)
+
+expression <- as.matrix(t(GetAssayData(allcells, assay = "RNA", layer = "data")))
+sample_info <- allcells@meta.data
+sample_info <- cbind(cell = rownames(sample_info), sample_info)
+# Convert gene names
+colnames(expression) <- convert_alias_to_symbols(colnames(expression), "mouse", verbose = FALSE)
+
+```
+
+
+
+```{r}
+options(timeout = 600)
+
+MAIT_ids <- sample_info %>%
+  filter(`cellIdent` == "MAIT cells") %>% pull(cell)
+CD4_ids <- sample_info %>%
+  filter(cellIdent %in% c("CD4 T cells")) %>% pull(cell)
+Macro_ids <- sample_info %>%
+  filter(cellIdent %in% c("Macrophages")) %>% pull(cell)
+Bcell_ids <- sample_info %>%
+  filter(cellIdent %in% c("B cells")) %>% pull(cell)
+CD8_ids <- sample_info %>%
+  filter(cellIdent %in% c("CD8 T cells")) %>% pull(cell)
+naiveCD4_ids <- sample_info %>%
+  filter(`cellIdent` == "naive CD4 T cells") %>% pull(cell)
+neutro_ids <- sample_info %>%
+  filter(`cellIdent` == "neutrophils") %>% pull(cell)
+
+expressed_genes_MAIT <- expression[MAIT_ids,] %>%
+  apply(2,function(x){10*(2**x - 1)}) %>%
+  apply(2,function(x){log2(mean(x) + 1)}) %>% .[. >= 4] %>%
+  names()
+expressed_genes_CD4 <- expression[CD4_ids,] %>%
+  apply(2,function(x){10*(2**x - 1)}) %>%
+  apply(2,function(x){log2(mean(x) + 1)}) %>% .[. >= 4] %>%
+  names()
+expressed_genes_Macro <- expression[Macro_ids,] %>%
+  apply(2,function(x){10*(2**x - 1)}) %>%
+  apply(2,function(x){log2(mean(x) + 1)}) %>% .[. >= 4] %>%
+  names()
+expressed_genes_Bcell <- expression[Bcell_ids,] %>%
+  apply(2,function(x){10*(2**x - 1)}) %>%
+  apply(2,function(x){log2(mean(x) + 1)}) %>% .[. >= 4] %>%
+  names()
+expressed_genes_CD8 <- expression[CD8_ids,] %>%
+  apply(2,function(x){10*(2**x - 1)}) %>%
+  apply(2,function(x){log2(mean(x) + 1)}) %>% .[. >= 4] %>%
+  names()
+expressed_genes_naiveCD4 <- expression[naiveCD4_ids,] %>%
+  apply(2,function(x){10*(2**x - 1)}) %>%
+  apply(2,function(x){log2(mean(x) + 1)}) %>% .[. >= 4] %>%
+  names()
+expressed_genes_neutro <- expression[neutro_ids,] %>%
+  apply(2,function(x){10*(2**x - 1)}) %>%
+  apply(2,function(x){log2(mean(x) + 1)}) %>% .[. >= 4] %>%
+  names()
+```
+
+## MAIT cells {.tabset}
+
+```{r}
+# Define expressed ligands and receptors
+ligands <- lr_network %>% pull(from) %>% unique()
+expressed_ligands_CD4 <- intersect(ligands,expressed_genes_CD4)
+expressed_ligands_Macro <- intersect(ligands,expressed_genes_Macro)
+expressed_ligands_Bcell <- intersect(ligands,expressed_genes_Bcell)
+expressed_ligands_CD8 <- intersect(ligands,expressed_genes_CD8)
+expressed_ligands_naiveCD4 <- intersect(ligands,expressed_genes_naiveCD4)
+expressed_ligands_neutro <- intersect(ligands,expressed_genes_neutro)
+
+#expressed_ligands_Macro <- intersect(ligands,expressed_genes_Macro)
+ligand_lists <- list(expressed_ligands_CD4, expressed_ligands_Macro, expressed_ligands_Bcell, expressed_ligands_CD8, expressed_ligands_naiveCD4, expressed_ligands_neutro)
+expressed_ligands <- Reduce(union, ligand_lists)
+
+receptors <- lr_network %>% pull(to) %>% unique()
+expressed_receptors <- intersect(receptors,expressed_genes_MAIT)
+
+# Define potential ligands
+potential_ligands <- lr_network %>%
+  filter(from %in% expressed_ligands & to %in% expressed_receptors) %>%
+  pull(from) %>% unique()
+
+```
+
+Number of expressed genes:
+
+-   senders: `r length(expressed_ligands)`
+-   receiver: `r length(expressed_receptors)` genes in MAIT cells cluster
+
+Background Genes:
+-   expressed in the receiver cells
+-   present as target genes in the ligand–target matrix
+
+```{r}
+background_expressed_genes <- expressed_genes_MAIT %>%
+  .[. %in% rownames(ligand_target_matrix)]
+```
+
+### Best ligands
+
+```{r}
+
+#pour savoir ce qu'il y a dans les clusters eurat:
+#table(allcells$seurat_clusters) et
+#table(allcells$seurat_clusters, allcells$cellIdent)
+
+# Filter for your receiver cluster (adjust name as needed)
+nn_geneset <- allcells@misc$markers %>%
+  filter(cluster == 1 & p_val_adj < 0.05) %>%
+  pull(gene) %>%
+  unique()
+
+ligand_activities <-  predict_ligand_activities(geneset = nn_geneset,
+                                                background_expressed_genes = background_expressed_genes,
+                                                ligand_target_matrix = ligand_target_matrix,
+                                                potential_ligands = potential_ligands)
+best_upstream_ligands <- ligand_activities %>%
+  top_n(20, aupr_corrected) %>%
+  arrange(-aupr_corrected) %>%
+  pull(test_ligand)
+best_upstream_ligands_MAIT <- ligand_activities %>%
+  top_n(20, aupr_corrected) %>%
+  arrange(-aupr_corrected) %>%
+  pull(test_ligand)
+
+# Prepare data
+ligand_dot_df <- ligand_activities %>%
+  filter(test_ligand %in% best_upstream_ligands) %>%
+  dplyr::select(test_ligand, aupr_corrected, pearson)
+
+# Plot
+Dot <- ggplot(ligand_dot_df, aes(x = aupr_corrected, y = pearson)) +
+  geom_point(color = "lightblue", size = 3) +
+  geom_text_repel(aes(label = test_ligand), size = 4, max.overlaps = Inf) +
+  labs(x = "AUPR (Corrected)", y = "Pearson Correlation") +
+  theme_minimal(base_size = 14)
+
+# Make a mini data frame just for plotting
+ligand_heatmap_df <- ligand_activities %>%
+  filter(test_ligand %in% best_upstream_ligands) %>%
+  dplyr::select(test_ligand, aupr_corrected) %>%
+  arrange(desc(aupr_corrected)) %>%
+  mutate(test_ligand = factor(test_ligand, levels = rev(unique(test_ligand))))  # keeps order in plot
+
+Heat <- ggplot(ligand_heatmap_df, aes(x = "AUPR", y = test_ligand, fill = aupr_corrected)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient(low = "grey", high = "darkred") +
+  labs(x = NULL, y = "Ligand") +
+  theme_minimal(base_size = 12) +
+  theme(axis.text.x = element_blank(),axis.ticks.x = element_blank(),
+        legend.position = "none",panel.grid = element_blank())
+
+combined_plot <- Heat + Dot + plot_layout(ncol = 2, widths = c(0.05, 0.95))+
+  plot_annotation(
+    title = "Top Ligands: Expression Strength and Predictive Power",
+    theme = theme(plot.title = element_text(size = 16, hjust = 0.5))
+  )
+combined_plot
+```
+
+- They fit to have a target in receiver: `r best_upstream_ligands`
+
+### Senders identification
+
+#### Table d'expression des ligands
+
+```{r}
+# Therefore, determine which ligands are more strongly expressed in which of the two
+# Calculate average expression of each ligand in CAFs and endothelial cells
+ligand_expression_tbl <- tibble(
+  ligand = best_upstream_ligands, 
+  CD4 = expression[CD4_ids,best_upstream_ligands] %>%
+    apply(2,function(x){10*(2**x - 1)}) %>%
+    apply(2,function(x){log2(mean(x) + 1)}),
+  Macro = expression[Macro_ids,best_upstream_ligands] %>%
+    apply(2,function(x){10*(2**x - 1)}) %>%
+    apply(2,function(x){log2(mean(x) + 1)}),
+  Bcell = expression[Bcell_ids,best_upstream_ligands] %>%
+    apply(2,function(x){10*(2**x - 1)}) %>%
+    apply(2,function(x){log2(mean(x) + 1)}),
+  CD8 = expression[CD8_ids,best_upstream_ligands] %>%
+    apply(2,function(x){10*(2**x - 1)}) %>%
+    apply(2,function(x){log2(mean(x) + 1)}),
+  naiveCD4 = expression[naiveCD4_ids,best_upstream_ligands] %>%
+    apply(2,function(x){10*(2**x - 1)}) %>%
+    apply(2,function(x){log2(mean(x) + 1)}),
+  neutro = expression[neutro_ids,best_upstream_ligands] %>%
+    apply(2,function(x){10*(2**x - 1)}) %>%
+    apply(2,function(x){log2(mean(x) + 1)}))
+
+
+# Step 1: Pivot to long format for easier comparison
+ligand_long <- ligand_expression_tbl %>%
+  pivot_longer(-ligand, names_to = "sender", values_to = "expression")
+
+# Step 2: For each ligand, rank sender clusters by expression
+ligand_ranked <- ligand_long %>%
+  group_by(ligand) %>%
+  arrange(desc(expression), .by_group = TRUE) %>%
+  mutate(rank = row_number()) %>%
+  ungroup()
+
+# Step 3: Spread back to get top 2 expressions per ligand
+top2 <- ligand_ranked %>%
+  filter(rank <= 2) %>%
+  pivot_wider(names_from = rank, values_from = c(sender, expression), names_prefix = "rank")
+
+# Step 4: Assign type
+ligand_type_indication_df <- top2 %>%
+  mutate(
+    ligand_type = ifelse(
+      expression_rank1 > expression_rank2 + 2,
+      paste0(sender_rank1, "-specific"),
+      "Multiple sources"
+    )
+  ) %>%
+  dplyr::select(ligand, ligand_type)
+
+# Afficher le top 5 pour chaque cluster
+datatable(ligand_ranked[,c("ligand", "sender", "expression")], rownames = F,
+          colnames = c("Ligand", "Sender", "Expression"),
+          filter = "top")
+```
+
+#### Heatmap
+
+```{r}
+ggplot(ligand_ranked, aes(x = ligand, y = sender, fill = expression)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient(low = "white", high = "firebrick") +
+  labs(
+    title = "Senders identification Heatmap",
+    x = "Ligand",
+    y = "Sender cells",
+    fill = "Expression"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid = element_blank()
+  )
+```
+
+### Ligands -> Target genes
+
+#### Circos
+
+```{r fig.height=10, fig.width=12}
+
+#unique(ligand_type_indication_df$ligand_type)
+# Circos
+active_ligand_target_links_df <- best_upstream_ligands %>%
+  lapply(get_weighted_ligand_target_links,
+         geneset = nn_geneset,
+         ligand_target_matrix = ligand_target_matrix,
+         n = 250) %>% bind_rows()
+
+active_ligand_target_links_df <- active_ligand_target_links_df %>%
+  mutate(target_type = "MAIT cells")
+
+circos_links <- get_ligand_target_links_oi(ligand_type_indication_df,
+                                           active_ligand_target_links_df,
+                                           cutoff = 0.66) 
+ligand_colors <- c("Multiple sources" = "royalblue",
+                   "neutro-specific" = "tomato",
+                   "Macro-specific" = "purple",
+                   "Bcell-specific" ="pink",
+                   "CD4-specific"="black",
+                   "CD8-specific"="orange",
+                   "naiveCD4-specific"="darkgreen")
+
+target_colors <- c("MAIT cells" = "lawngreen")
+
+# Create legend
+par(bg = "transparent")
+celltype_order <- unique(circos_links$ligand_type) %>% sort() %>% .[. != "Multiple sources"] %>% c(., "Multiple sources")
+circos_legend <- ComplexHeatmap::Legend(
+  labels = celltype_order,
+  background = ligand_colors[celltype_order],
+  type = "point",
+  grid_height = unit(3, "mm"),
+  grid_width = unit(3, "mm"),
+  labels_gp = grid::gpar(fontsize = 8)
+  )
+circos_legend <- grid::grid.grabExpr(ComplexHeatmap::draw(circos_legend))
+
+vis_circos_obj <- prepare_circos_visualization(circos_links,
+                                               ligand_colors = ligand_colors,
+                                               target_colors = target_colors,
+                                               celltype_order = NULL) 
+make_circos_plot(vis_circos_obj, transparency = T,  args.circos.text = list(cex = 0.6))
+P <- recordPlot()
+cowplot::plot_grid(P, circos_legend, rel_widths = c(1, 0.1))
+```
+
+#### Heatmap
+
+```{r fig.height=25, fig.width=8}
+ggplot(active_ligand_target_links_df, aes(x = ligand, y = target, fill = weight)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient(low = "white", high = "firebrick") +
+  labs(
+    title = "Ligand–Target Interaction Heatmap",
+    x = "Ligand",
+    y = "Target Gene",
+    fill = "Interaction Score"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid = element_blank()
+  )
+```
+
+### Ligands -> Receptor
+
+#### Circos
+
+```{r , fig.height=10, fig.width=12}
+lr_network_top_df <- get_weighted_ligand_receptor_links(best_upstream_ligands,
+                                   expressed_receptors,
+                                   lr_network,
+                                   weighted_networks$lr_sig) %>%
+  dplyr::rename(ligand=from, target=to) %>% 
+  mutate(target_type = "MAIT_receptor") %>% 
+  inner_join(ligand_type_indication_df)
+
+receptor_colors <- c("MAIT_receptor" = "darkred")
+
+vis_circos_receptor_obj <- prepare_circos_visualization(lr_network_top_df,
+                                                        ligand_colors = ligand_colors,
+                                                        target_colors = receptor_colors) 
+
+make_circos_plot(vis_circos_receptor_obj, transparency = T, link.visible = T,  args.circos.text = list(cex = 0.8))
+P <- recordPlot()
+cowplot::plot_grid(P, circos_legend, rel_widths = c(1, 0.1))
+```
+
+#### Heatmap
+
+```{r fig.height=12, fig.width=8}
+ggplot(lr_network_top_df, aes(x = ligand, y = target, fill = weight)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient(low = "white", high = "firebrick") +
+  labs(
+    title = "Ligand–Receptor Interaction Heatmap",
+    x = "Ligand",
+    y = "Receptor Gene",
+    fill = "Interaction Score"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid = element_blank()
+  )
+```
+
+
+## MAIT (D3 ACETYL/D3 PBS) {.tabset}
+
+```{r message=FALSE, warning=FALSE}
+options(timeout = 600)
+library(sp)
+library(SeuratObject)
+library(Seurat)
+library(nichenetr) #
+library(edgeR) #
+library(circlize) #
+library(tibble)
+library(patchwork)
+library(kableExtra)
+library(ggrepel)
+library(gridGraphics)
+library(purrr)
+library(tidyr)
+library(ggplot2)
+library(dplyr)
+library(cowplot)
+library(openxlsx)
+library(DT)
+
+#setwd("C:/Users/acaff/OneDrive/Bureau/ScRNAseq_mice")
+#allcells <- readRDS("touteslescellules.RDS")
+
+
+setwd("/Users/jeannenavarre/Documents/Single cell B6 CVB4/interactome/interactome sans Rb")
+allcells <- readRDS("ALL_CELLS_sansRb.RDS") # toutes les cell
+
+
+allcells <- subset(allcells, subset = orig.ident == "B6_ACETYL")
+
+expression <- as.matrix(t(GetAssayData(allcells, assay = "RNA", layer = "data")))
+sample_info <- allcells@meta.data
+sample_info <- cbind(cell = rownames(sample_info), sample_info)
+# Convert gene names
+colnames(expression) <- convert_alias_to_symbols(colnames(expression), "mouse", verbose = FALSE)
+
+```
+
+
+```{r}
+MAIT_ids <- sample_info %>%
+  filter(`cellIdent` == "MAIT cells") %>% pull(cell)
+CD4_ids <- sample_info %>%
+  filter(cellIdent %in% c("CD4 T cells")) %>% pull(cell)
+Macro_ids <- sample_info %>%
+  filter(cellIdent %in% c("Macrophages")) %>% pull(cell)
+Bcell_ids <- sample_info %>%
+  filter(cellIdent %in% c("B cells")) %>% pull(cell)
+CD8_ids <- sample_info %>%
+  filter(cellIdent %in% c("CD8 T cells")) %>% pull(cell)
+naiveCD4_ids <- sample_info %>%
+  filter(`cellIdent` == "naive CD4 T cells") %>% pull(cell)
+neutro_ids <- sample_info %>%
+  filter(`cellIdent` == "neutrophils") %>% pull(cell)
+
+expressed_genes_MAIT <- expression[MAIT_ids,] %>%
+  apply(2,function(x){10*(2**x - 1)}) %>%
+  apply(2,function(x){log2(mean(x) + 1)}) %>% .[. >= 4] %>%
+  names()
+expressed_genes_CD4 <- expression[CD4_ids,] %>%
+  apply(2,function(x){10*(2**x - 1)}) %>%
+  apply(2,function(x){log2(mean(x) + 1)}) %>% .[. >= 4] %>%
+  names()
+expressed_genes_Macro <- expression[Macro_ids,] %>%
+  apply(2,function(x){10*(2**x - 1)}) %>%
+  apply(2,function(x){log2(mean(x) + 1)}) %>% .[. >= 4] %>%
+  names()
+expressed_genes_Bcell <- expression[Bcell_ids,] %>%
+  apply(2,function(x){10*(2**x - 1)}) %>%
+  apply(2,function(x){log2(mean(x) + 1)}) %>% .[. >= 4] %>%
+  names()
+expressed_genes_CD8 <- expression[CD8_ids,] %>%
+  apply(2,function(x){10*(2**x - 1)}) %>%
+  apply(2,function(x){log2(mean(x) + 1)}) %>% .[. >= 4] %>%
+  names()
+expressed_genes_naiveCD4 <- expression[naiveCD4_ids,] %>%
+  apply(2,function(x){10*(2**x - 1)}) %>%
+  apply(2,function(x){log2(mean(x) + 1)}) %>% .[. >= 4] %>%
+  names()
+expressed_genes_neutro <- expression[neutro_ids,] %>%
+  apply(2,function(x){10*(2**x - 1)}) %>%
+  apply(2,function(x){log2(mean(x) + 1)}) %>% .[. >= 4] %>%
+  names()
+
+```
+
+### MAIT cells ACETYL {.tabset}
+
+```{r}
+# Define expressed ligands and receptors
+ligands <- lr_network %>% pull(from) %>% unique()
+expressed_ligands_CD4 <- intersect(ligands,expressed_genes_CD4)
+expressed_ligands_Macro <- intersect(ligands,expressed_genes_Macro)
+expressed_ligands_Bcell <- intersect(ligands,expressed_genes_Bcell)
+expressed_ligands_CD8 <- intersect(ligands,expressed_genes_CD8)
+expressed_ligands_naiveCD4 <- intersect(ligands,expressed_genes_naiveCD4)
+expressed_ligands_neutro <- intersect(ligands,expressed_genes_neutro)
+
+#expressed_ligands_MAIT <- intersect(ligands,expressed_genes_MAIT)
+ligand_lists <- list(expressed_ligands_CD4, expressed_ligands_Macro, expressed_ligands_Bcell, expressed_ligands_CD8, expressed_ligands_naiveCD4, expressed_ligands_neutro)
+expressed_ligands <- Reduce(union, ligand_lists)
+
+receptors <- lr_network %>% pull(to) %>% unique()
+expressed_receptors <- intersect(receptors,expressed_genes_MAIT)
+
+# Define potential ligands
+potential_ligands <- lr_network %>%
+  filter(from %in% expressed_ligands & to %in% expressed_receptors) %>%
+  pull(from) %>% unique()
+
+```
+
+Number of expressed genes:
+
+-   senders: `r length(expressed_ligands)`
+-   receiver: `r length(expressed_receptors)` genes in MAIT cells cluster
+
+Background Genes:
+-   expressed in the receiver cells
+-   present as target genes in the ligand–target matrix
+
+```{r}
+background_expressed_genes <- expressed_genes_MAIT %>%
+  .[. %in% rownames(ligand_target_matrix)]
+```
+
+#### Best ligands
+
+```{r}
+
+# Filter for your receiver cluster (adjust name as needed)
+nn_geneset <- allcells@misc$markers %>%
+  filter(cluster == 1 & p_val_adj < 0.05) %>%
+  pull(gene) %>%
+  unique()
+
+ligand_activities <-  predict_ligand_activities(geneset = nn_geneset,
+                                                background_expressed_genes = background_expressed_genes,
+                                                ligand_target_matrix = ligand_target_matrix,
+                                                potential_ligands = potential_ligands)
+#best_upstream_ligands <- ligand_activities %>%
+#  filter(aupr_corrected > 0.021) %>%
+#  arrange(-aupr_corrected) %>%
+#  pull(test_ligand)
+
+best_upstream_ligands <- ligand_activities %>%
+  arrange(-aupr_corrected) %>%
+  slice_head(n = 20) %>%
+  pull(test_ligand)
+
+# Prepare data
+ligand_dot_df <- ligand_activities %>%
+  filter(test_ligand %in% best_upstream_ligands) %>%
+  dplyr::select(test_ligand, aupr_corrected, pearson)
+
+# Plot
+Dot <- ggplot(ligand_dot_df, aes(x = aupr_corrected, y = pearson)) +
+  geom_point(color = "lightblue", size = 3) +
+  geom_text_repel(aes(label = test_ligand), size = 4, max.overlaps = Inf) +
+  labs(x = "AUPR (Corrected)", y = "Pearson Correlation") +
+  theme_minimal(base_size = 14)
+
+# Make a mini data frame just for plotting
+ligand_heatmap_df <- ligand_activities %>%
+  filter(test_ligand %in% best_upstream_ligands) %>%
+  dplyr::select(test_ligand, aupr_corrected) %>%
+  arrange(desc(aupr_corrected)) %>%
+  mutate(test_ligand = factor(test_ligand, levels = rev(unique(test_ligand))))  # keeps order in plot
+
+Heat <- ggplot(ligand_heatmap_df, aes(x = "AUPR", y = test_ligand, fill = aupr_corrected)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient(low = "grey", high = "darkred") +
+  labs(x = NULL, y = "Ligand") +
+  theme_minimal(base_size = 12) +
+  theme(axis.text.x = element_blank(),axis.ticks.x = element_blank(),
+        legend.position = "none",panel.grid = element_blank())
+
+combined_plot <- Heat + Dot + plot_layout(ncol = 2, widths = c(0.05, 0.95))+
+  plot_annotation(
+    title = "Top Ligands: Expression Strength and Predictive Power",
+    theme = theme(plot.title = element_text(size = 16, hjust = 0.5))
+  )
+combined_plot
+```
+
+
+- They fit to have a target in receiver: `r best_upstream_ligands`
+
+#### Senders identification
+
+##### Table d'expression des ligands
+
+```{r}
+# Therefore, determine which ligands are more strongly expressed in which of the two
+# Calculate average expression of each ligand in CAFs and endothelial cells
+ligand_expression_tbl <- tibble(
+  ligand = best_upstream_ligands, 
+  CD4 = expression[CD4_ids,best_upstream_ligands] %>%
+    apply(2,function(x){10*(2**x - 1)}) %>%
+    apply(2,function(x){log2(mean(x) + 1)}),
+  Macro = expression[Macro_ids,best_upstream_ligands] %>%
+    apply(2,function(x){10*(2**x - 1)}) %>%
+    apply(2,function(x){log2(mean(x) + 1)}),
+  Bcell = expression[Bcell_ids,best_upstream_ligands] %>%
+    apply(2,function(x){10*(2**x - 1)}) %>%
+    apply(2,function(x){log2(mean(x) + 1)}),
+  CD8 = expression[CD8_ids,best_upstream_ligands] %>%
+    apply(2,function(x){10*(2**x - 1)}) %>%
+    apply(2,function(x){log2(mean(x) + 1)}),
+  naiveCD4 = expression[naiveCD4_ids,best_upstream_ligands] %>%
+    apply(2,function(x){10*(2**x - 1)}) %>%
+    apply(2,function(x){log2(mean(x) + 1)}),
+  neutro = expression[neutro_ids,best_upstream_ligands] %>%
+    apply(2,function(x){10*(2**x - 1)}) %>%
+    apply(2,function(x){log2(mean(x) + 1)}))
+
+
+# Step 1: Pivot to long format for easier comparison
+ligand_long <- ligand_expression_tbl %>%
+  pivot_longer(-ligand, names_to = "sender", values_to = "expression")
+
+# Step 2: For each ligand, rank sender clusters by expression
+ligand_ranked <- ligand_long %>%
+  group_by(ligand) %>%
+  arrange(desc(expression), .by_group = TRUE) %>%
+  mutate(rank = row_number()) %>%
+  ungroup()
+
+# Step 3: Spread back to get top 2 expressions per ligand
+top2 <- ligand_ranked %>%
+  filter(rank <= 2) %>%
+  pivot_wider(names_from = rank, values_from = c(sender, expression), names_prefix = "rank")
+
+# Step 4: Assign type
+ligand_type_indication_df <- top2 %>%
+  mutate(
+    ligand_type = ifelse(
+      expression_rank1 > expression_rank2 + 2,
+      paste0(sender_rank1, "-specific"),
+      "Multiple sources"
+    )
+  ) %>%
+  dplyr::select(ligand, ligand_type)
+
+# Afficher le top 5 pour chaque cluster
+datatable(ligand_ranked[,c("ligand", "sender", "expression")], rownames = F,
+          colnames = c("Ligand", "Sender", "Expression"),
+          filter = "top")
+```
+
+##### Heatmap
+
+```{r}
+ggplot(ligand_ranked, aes(x = ligand, y = sender, fill = expression)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient(low = "white", high = "firebrick") +
+  labs(
+    title = "Senders identification Heatmap",
+    x = "Ligand",
+    y = "Sender cells",
+    fill = "Expression"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid = element_blank()
+  )
+```
+
+#### Ligands -> Target genes
+
+##### Circos
+
+```{r fig.height=10, fig.width=12}
+# Circos
+active_ligand_target_links_df <- best_upstream_ligands %>%
+  lapply(get_weighted_ligand_target_links,
+         geneset = nn_geneset,
+         ligand_target_matrix = ligand_target_matrix,
+         n = 250) %>% bind_rows()
+
+active_ligand_target_links_df <- active_ligand_target_links_df %>%
+  mutate(target_type = "MAIT cells")
+
+circos_links <- get_ligand_target_links_oi(ligand_type_indication_df,
+                                           active_ligand_target_links_df,
+                                           cutoff = 0.66) 
+circos_links_acetyl <- get_ligand_target_links_oi(ligand_type_indication_df,
+                                           active_ligand_target_links_df,
+                                           cutoff = 0.8) 
+ligand_colors <- c("Multiple sources" = "royalblue",
+                   "neutro-specific" = "tomato",
+                   "Macro-specific" = "purple")
+target_colors <- c("MAIT cells" = "lawngreen")
+
+# Create legend
+par(bg = "transparent")
+celltype_order <- unique(circos_links$ligand_type) %>% sort() %>% .[. != "Multiple sources"] %>% c(., "Multiple sources")
+circos_legend <- ComplexHeatmap::Legend(
+  labels = celltype_order,
+  background = ligand_colors[celltype_order],
+  type = "point",
+  grid_height = unit(3, "mm"),
+  grid_width = unit(3, "mm"),
+  labels_gp = grid::gpar(fontsize = 6)
+  )
+circos_legend <- grid::grid.grabExpr(ComplexHeatmap::draw(circos_legend))
+
+vis_circos_obj <- prepare_circos_visualization(circos_links,
+                                               ligand_colors = ligand_colors,
+                                               target_colors = target_colors,
+                                               celltype_order = NULL) 
+make_circos_plot(vis_circos_obj, transparency = T,  args.circos.text = list(cex = 0.6))
+P <- recordPlot()
+cowplot::plot_grid(P, circos_legend, rel_widths = c(1, 0.1))
+```
+
+##### Heatmap
+
+```{r fig.height=25, fig.width=8}
+ggplot(active_ligand_target_links_df, aes(x = ligand, y = target, fill = weight)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient(low = "white", high = "firebrick") +
+  labs(
+    title = "Ligand–Target Interaction Heatmap",
+    x = "Ligand",
+    y = "Target Gene",
+    fill = "Interaction Score"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid = element_blank()
+  )
+```
+
+#### Ligands -> Receptor
+
+##### Circos
+
+```{r , fig.height=10, fig.width=12}
+lr_network_top_df <- get_weighted_ligand_receptor_links(best_upstream_ligands,
+                                   expressed_receptors,
+                                   lr_network,
+                                   weighted_networks$lr_sig) %>%
+  dplyr::rename(ligand=from, target=to) %>% 
+  mutate(target_type = "MAIT_receptor") %>% 
+  inner_join(ligand_type_indication_df)
+
+receptor_colors <- c("MAIT_receptor" = "darkred")
+
+vis_circos_receptor_obj <- prepare_circos_visualization(lr_network_top_df,
+                                                        ligand_colors = ligand_colors,
+                                                        target_colors = receptor_colors) 
+
+make_circos_plot(vis_circos_receptor_obj, transparency = T, link.visible = T,  args.circos.text = list(cex = 0.8))
+P <- recordPlot()
+cowplot::plot_grid(P, circos_legend, rel_widths = c(1, 0.1))
+```
+
+##### Heatmap
+
+```{r fig.height=12, fig.width=8}
+ggplot(lr_network_top_df, aes(x = ligand, y = target, fill = weight)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient(low = "white", high = "firebrick") +
+  labs(
+    title = "Ligand–Receptor Interaction Heatmap",
+    x = "Ligand",
+    y = "Receptor Gene",
+    fill = "Interaction Score"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid = element_blank()
+  )
+```
+
+### MAIT cells D3 PBS {.tabset}
+
+```{r}
+
+
+setwd("/Users/jeannenavarre/Documents/Single cell B6 CVB4/interactome/interactome sans Rb")
+allcells <- readRDS("ALL_CELLS_sansRb.RDS") # toutes les cell
+
+#allcells <- readRDS("touteslescellules.RDS")
+allcells <- subset(allcells, subset = orig.ident == "B6_PBS")
+
+
+expression <- as.matrix(t(GetAssayData(allcells, assay = "RNA", layer = "data")))
+sample_info <- allcells@meta.data
+sample_info <- cbind(cell = rownames(sample_info), sample_info)
+# Convert gene names
+colnames(expression) <- convert_alias_to_symbols(colnames(expression), "mouse", verbose = FALSE)
+
+```
+
+
+```{r}
+MAIT_ids <- sample_info %>%
+  filter(`cellIdent` == "MAIT cells") %>% pull(cell)
+CD4_ids <- sample_info %>%
+  filter(cellIdent %in% c("CD4 T cells")) %>% pull(cell)
+Macro_ids <- sample_info %>%
+  filter(cellIdent %in% c("Macrophages")) %>% pull(cell)
+Bcell_ids <- sample_info %>%
+  filter(cellIdent %in% c("B cells")) %>% pull(cell)
+CD8_ids <- sample_info %>%
+  filter(cellIdent %in% c("CD8 T cells")) %>% pull(cell)
+naiveCD4_ids <- sample_info %>%
+  filter(`cellIdent` == "naive CD4 T cells") %>% pull(cell)
+neutro_ids <- sample_info %>%
+  filter(`cellIdent` == "neutrophils") %>% pull(cell)
+
+expressed_genes_MAIT <- expression[MAIT_ids,] %>%
+  apply(2,function(x){10*(2**x - 1)}) %>%
+  apply(2,function(x){log2(mean(x) + 1)}) %>% .[. >= 4] %>%
+  names()
+expressed_genes_CD4 <- expression[CD4_ids,] %>%
+  apply(2,function(x){10*(2**x - 1)}) %>%
+  apply(2,function(x){log2(mean(x) + 1)}) %>% .[. >= 4] %>%
+  names()
+expressed_genes_Macro <- expression[Macro_ids,] %>%
+  apply(2,function(x){10*(2**x - 1)}) %>%
+  apply(2,function(x){log2(mean(x) + 1)}) %>% .[. >= 4] %>%
+  names()
+expressed_genes_Bcell <- expression[Bcell_ids,] %>%
+  apply(2,function(x){10*(2**x - 1)}) %>%
+  apply(2,function(x){log2(mean(x) + 1)}) %>% .[. >= 4] %>%
+  names()
+expressed_genes_CD8 <- expression[CD8_ids,] %>%
+  apply(2,function(x){10*(2**x - 1)}) %>%
+  apply(2,function(x){log2(mean(x) + 1)}) %>% .[. >= 4] %>%
+  names()
+expressed_genes_naiveCD4 <- expression[naiveCD4_ids,] %>%
+  apply(2,function(x){10*(2**x - 1)}) %>%
+  apply(2,function(x){log2(mean(x) + 1)}) %>% .[. >= 4] %>%
+  names()
+expressed_genes_neutro <- expression[neutro_ids,] %>%
+  apply(2,function(x){10*(2**x - 1)}) %>%
+  apply(2,function(x){log2(mean(x) + 1)}) %>% .[. >= 4] %>%
+  names()
+```
+
+
+```{r}
+# Define expressed ligands and receptors
+ligands <- lr_network %>% pull(from) %>% unique()
+expressed_ligands_CD4 <- intersect(ligands,expressed_genes_CD4)
+expressed_ligands_Macro <- intersect(ligands,expressed_genes_Macro)
+expressed_ligands_Bcell <- intersect(ligands,expressed_genes_Bcell)
+expressed_ligands_CD8 <- intersect(ligands,expressed_genes_CD8)
+expressed_ligands_naiveCD4 <- intersect(ligands,expressed_genes_naiveCD4)
+expressed_ligands_neutro <- intersect(ligands,expressed_genes_neutro)
+
+#expressed_ligands_MAIT <- intersect(ligands,expressed_genes_MAIT)
+ligand_lists <- list(expressed_ligands_CD4, expressed_ligands_Macro, expressed_ligands_Bcell, expressed_ligands_CD8, expressed_ligands_naiveCD4, expressed_ligands_neutro)
+expressed_ligands <- Reduce(union, ligand_lists)
+
+receptors <- lr_network %>% pull(to) %>% unique()
+expressed_receptors <- intersect(receptors,expressed_genes_MAIT)
+
+# Define potential ligands
+potential_ligands <- lr_network %>%
+  filter(from %in% expressed_ligands & to %in% expressed_receptors) %>%
+  pull(from) %>% unique()
+
+```
+
+Number of expressed genes:
+
+-   senders: `r length(expressed_ligands)`
+-   receiver: `r length(expressed_receptors)` genes in MAIT cells cluster
+
+Background Genes:
+-   expressed in the receiver cells
+-   present as target genes in the ligand–target matrix
+
+```{r}
+background_expressed_genes <- expressed_genes_MAIT %>%
+  .[. %in% rownames(ligand_target_matrix)]
+```
+
+#### Best ligands
+
+```{r}
+
+# Filter for your receiver cluster (adjust name as needed)
+nn_geneset <- allcells@misc$markers %>%
+  filter(cluster == 1 & p_val_adj < 0.05) %>%
+  pull(gene) %>%
+  unique()
+
+ligand_activities <-  predict_ligand_activities(geneset = nn_geneset,
+                                                background_expressed_genes = background_expressed_genes,
+                                                ligand_target_matrix = ligand_target_matrix,
+                                                potential_ligands = potential_ligands)
+
+best_upstream_ligands <- ligand_activities %>%
+  arrange(-aupr_corrected) %>%
+  slice_head(n = 20) %>%
+  pull(test_ligand)
+
+#best_upstream_ligands <- ligand_activities %>%
+#  filter(aupr_corrected > 0.021) %>%
+#  arrange(-aupr_corrected) %>%
+#  pull(test_ligand)
+
+# Prepare data
+ligand_dot_df <- ligand_activities %>%
+  filter(test_ligand %in% best_upstream_ligands) %>%
+  dplyr::select(test_ligand, aupr_corrected, pearson)
+
+# Plot
+Dot <- ggplot(ligand_dot_df, aes(x = aupr_corrected, y = pearson)) +
+  geom_point(color = "lightblue", size = 3) +
+  geom_text_repel(aes(label = test_ligand), size = 4, max.overlaps = Inf) +
+  labs(x = "AUPR (Corrected)", y = "Pearson Correlation") +
+  theme_minimal(base_size = 14)
+
+# Make a mini data frame just for plotting
+ligand_heatmap_df <- ligand_activities %>%
+  filter(test_ligand %in% best_upstream_ligands) %>%
+  dplyr::select(test_ligand, aupr_corrected) %>%
+  arrange(desc(aupr_corrected)) %>%
+  mutate(test_ligand = factor(test_ligand, levels = rev(unique(test_ligand))))  # keeps order in plot
+
+Heat <- ggplot(ligand_heatmap_df, aes(x = "AUPR", y = test_ligand, fill = aupr_corrected)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient(low = "grey", high = "darkred") +
+  labs(x = NULL, y = "Ligand") +
+  theme_minimal(base_size = 12) +
+  theme(axis.text.x = element_blank(),axis.ticks.x = element_blank(),
+        legend.position = "none",panel.grid = element_blank())
+
+combined_plot <- Heat + Dot + plot_layout(ncol = 2, widths = c(0.05, 0.95))+
+  plot_annotation(
+    title = "Top Ligands: Expression Strength and Predictive Power",
+    theme = theme(plot.title = element_text(size = 16, hjust = 0.5))
+  )
+combined_plot
+```
+
+- They fit to have a target in receiver: `r best_upstream_ligands`
+
+#### Senders identification
+
+##### Table d'expression des ligands
+
+```{r}
+# Therefore, determine which ligands are more strongly expressed in which of the two
+# Calculate average expression of each ligand in CAFs and endothelial cells
+ligand_expression_tbl <- tibble(
+  ligand = best_upstream_ligands, 
+  CD4 = expression[CD4_ids,best_upstream_ligands] %>%
+    apply(2,function(x){10*(2**x - 1)}) %>%
+    apply(2,function(x){log2(mean(x) + 1)}),
+  Macro = expression[Macro_ids,best_upstream_ligands] %>%
+    apply(2,function(x){10*(2**x - 1)}) %>%
+    apply(2,function(x){log2(mean(x) + 1)}),
+  Bcell = expression[Bcell_ids,best_upstream_ligands] %>%
+    apply(2,function(x){10*(2**x - 1)}) %>%
+    apply(2,function(x){log2(mean(x) + 1)}),
+  CD8 = expression[CD8_ids,best_upstream_ligands] %>%
+    apply(2,function(x){10*(2**x - 1)}) %>%
+    apply(2,function(x){log2(mean(x) + 1)}),
+  naiveCD4 = expression[naiveCD4_ids,best_upstream_ligands] %>%
+    apply(2,function(x){10*(2**x - 1)}) %>%
+    apply(2,function(x){log2(mean(x) + 1)}),
+  neutro = expression[neutro_ids,best_upstream_ligands] %>%
+    apply(2,function(x){10*(2**x - 1)}) %>%
+    apply(2,function(x){log2(mean(x) + 1)}))
+
+
+# Step 1: Pivot to long format for easier comparison
+ligand_long <- ligand_expression_tbl %>%
+  pivot_longer(-ligand, names_to = "sender", values_to = "expression")
+
+# Step 2: For each ligand, rank sender clusters by expression
+ligand_ranked <- ligand_long %>%
+  group_by(ligand) %>%
+  arrange(desc(expression), .by_group = TRUE) %>%
+  mutate(rank = row_number()) %>%
+  ungroup()
+
+# Step 3: Spread back to get top 2 expressions per ligand
+top2 <- ligand_ranked %>%
+  filter(rank <= 2) %>%
+  pivot_wider(names_from = rank, values_from = c(sender, expression), names_prefix = "rank")
+
+# Step 4: Assign type
+ligand_type_indication_df <- top2 %>%
+  mutate(
+    ligand_type = ifelse(
+      expression_rank1 > expression_rank2 + 2,
+      paste0(sender_rank1, "-specific"),
+      "Multiple sources"
+    )
+  ) %>%
+  dplyr::select(ligand, ligand_type)
+
+# Afficher le top 5 pour chaque cluster
+datatable(ligand_ranked[,c("ligand", "sender", "expression")], rownames = F,
+          colnames = c("Ligand", "Sender", "Expression"),
+          filter = "top")
+```
+
+##### Heatmap
+
+```{r}
+ggplot(ligand_ranked, aes(x = ligand, y = sender, fill = expression)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient(low = "white", high = "firebrick") +
+  labs(
+    title = "Senders identification Heatmap",
+    x = "Ligand",
+    y = "Sender cells",
+    fill = "Expression"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid = element_blank()
+  )
+```
+
+#### Ligands -> Target genes
+
+##### Circos
+
+```{r fig.height=10, fig.width=12}
+# Circos
+active_ligand_target_links_df <- best_upstream_ligands %>%
+  lapply(get_weighted_ligand_target_links,
+         geneset = nn_geneset,
+         ligand_target_matrix = ligand_target_matrix,
+         n = 250) %>% bind_rows()
+
+active_ligand_target_links_df <- active_ligand_target_links_df %>%
+  mutate(target_type = "MAIT cells")
+
+circos_links_pbs <- get_ligand_target_links_oi(ligand_type_indication_df,
+                                           active_ligand_target_links_df,
+                                           cutoff = 0.8)
+circos_links <- get_ligand_target_links_oi(ligand_type_indication_df,
+                                           active_ligand_target_links_df,
+                                           cutoff = 0.66) 
+ligand_colors <- c("Multiple sources" = "royalblue",
+                   "neutro-specific" = "tomato"
+                   )
+
+target_colors <- c("MAIT cells" = "lawngreen")
+
+# Create legend
+par(bg = "transparent")
+celltype_order <- unique(circos_links$ligand_type) %>% sort() %>% .[. != "Multiple sources"] %>% c(., "Multiple sources")
+circos_legend <- ComplexHeatmap::Legend(
+  labels = celltype_order,
+  background = ligand_colors[celltype_order],
+  type = "point",
+  grid_height = unit(3, "mm"),
+  grid_width = unit(3, "mm"),
+  labels_gp = grid::gpar(fontsize = 7)
+  )
+circos_legend <- grid::grid.grabExpr(ComplexHeatmap::draw(circos_legend))
+
+vis_circos_obj <- prepare_circos_visualization(circos_links,
+                                               ligand_colors = ligand_colors,
+                                               target_colors = target_colors,
+                                               celltype_order = NULL) 
+make_circos_plot(vis_circos_obj, transparency = T,  args.circos.text = list(cex = 0.6))
+P <- recordPlot()
+cowplot::plot_grid(P, circos_legend, rel_widths = c(1, 0.1))
+```
+
+##### Heatmap
+
+```{r fig.height=25, fig.width=8}
+ggplot(active_ligand_target_links_df, aes(x = ligand, y = target, fill = weight)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient(low = "white", high = "firebrick") +
+  labs(
+    title = "Ligand–Target Interaction Heatmap",
+    x = "Ligand",
+    y = "Target Gene",
+    fill = "Interaction Score"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid = element_blank()
+  )
+```
+
+#### Ligands -> Receptor
+
+##### Circos
+
+```{r , fig.height=10, fig.width=12}
+lr_network_top_df <- get_weighted_ligand_receptor_links(best_upstream_ligands,
+                                   expressed_receptors,
+                                   lr_network,
+                                   weighted_networks$lr_sig) %>%
+  dplyr::rename(ligand=from, target=to) %>% 
+  mutate(target_type = "MAIT_receptor") %>% 
+  inner_join(ligand_type_indication_df)
+
+receptor_colors <- c("MAIT_receptor" = "darkred")
+
+# ✅ GESTION DES COULEURS MANQUANTES ICI
+missing_types <- setdiff(unique(lr_network_top_df$ligand_type), names(ligand_colors))
+
+if (length(missing_types) > 0) {
+  set.seed(123)  # reproductible
+  new_colors <- hue_pal()(length(missing_types))
+  names(new_colors) <- missing_types
+  ligand_colors <- c(ligand_colors, new_colors)
+}
+
+# ➤ Circos receptor plot
+vis_circos_receptor_obj <- prepare_circos_visualization(lr_network_top_df,
+                                                        ligand_colors = ligand_colors,
+                                                        target_colors = receptor_colors) 
+
+make_circos_plot(vis_circos_receptor_obj, transparency = TRUE, link.visible = TRUE,
+                 args.circos.text = list(cex = 0.8))
+P <- recordPlot()
+
+cowplot::plot_grid(P, circos_legend, rel_widths = c(1, 0.1))
+
+```
+
+##### Heatmap
+
+```{r fig.height=12, fig.width=8}
+ggplot(lr_network_top_df, aes(x = ligand, y = target, fill = weight)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient(low = "white", high = "firebrick") +
+  labs(
+    title = "Ligand–Receptor Interaction Heatmap",
+    x = "Ligand",
+    y = "Receptor Gene",
+    fill = "Interaction Score"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid = element_blank()
+  )
+```
+
+### Differencies ACETYL-PBS {.tabset}
+
+#### Summary
+
+```{r}
+# Add an origin label to each data frame
+acetyl_labeled <- circos_links_acetyl %>%
+  mutate(source = "ACETYL")
+
+pbs_labeled <- circos_links_pbs %>%
+  mutate(source = "PBS")
+
+# Bind them together
+combined <- bind_rows(acetyl_labeled, pbs_labeled)
+
+# Find ligand-receptor pairs that appear in both conditions
+shared_pairs <- combined %>%
+  select(ligand, target, weight, target_type, ligand_type, source) %>%
+  distinct() %>%
+  group_by(ligand, target) %>%
+  summarise(n_sources = n_distinct(source), .groups = "drop") %>%
+  filter(n_sources > 1) %>%
+  select(ligand, target)
+
+# Filter out shared pairs — keep only exclusive ones
+circos_links_diff <- combined %>%
+  anti_join(shared_pairs, by = c("ligand", "target"))
+
+circos_links_diff_MAIT <- circos_links_diff
+
+ligand_counts <- circos_links_diff %>%
+  group_by(ligand, source) %>%
+  summarise(count = n(), .groups = "drop")
+
+ligand_counts_wide <- ligand_counts %>%
+  tidyr::pivot_wider(names_from = source, values_from = count, values_fill = 0)
+
+ggplot(ligand_counts, aes(x = ligand, y = count, fill = source)) +
+  geom_bar(stat = "identity", position = position_dodge()) +
+  theme_minimal() +
+  scale_fill_manual(values = c("ACETYL" = "blue", "PBS" = "red")) +
+  labs(title = "Interaction Frequency by Source",
+       x = "Ligand",
+       y = "Interactions count") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+ggplot(ligand_counts, aes(x = ligand, y = source, size = count, fill = source)) +
+  geom_point(alpha = 0.7, shape = 21, color = "black") +
+  scale_size_continuous(range = c(3, 15)) +
+  theme_minimal() +
+  scale_fill_manual(values = c("ACETYL" = "blue", "PBS" = "red")) +
+  labs(title = "Interaction Occurrence by Source",
+       x = "Ligand",
+       y = "Condition",
+       size = "Interactions count") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+# Convert back to long format for stacking
+ligand_counts_long <- ligand_counts_wide %>%
+  pivot_longer(cols = -ligand, names_to = "source", values_to = "count")
+
+ggplot(ligand_counts_long, aes(x = ligand, y = count, fill = source)) +
+  geom_bar(stat = "identity") +
+  scale_fill_manual(values = c("ACETYL" = "blue", "PBS" = "red")) +
+  theme_minimal() +
+  labs(title = "Cumulative Interactions Count",
+       x = "Ligand",
+       y = "Interactions count") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+ggplot(ligand_counts, aes(x = source, y = ligand, fill = count)) +
+  geom_tile() +
+  scale_fill_gradient(low = "white", high = "steelblue") +
+  theme_minimal() +
+  labs(title = "Ligand Frequency Heatmap",
+       x = "Source", y = "Ligand")
+
+library(fmsb)
+
+#ligand_counts_wide <- ligand_counts_wide %>%
+#  mutate(PBS_gt_ACETYL = PBS > ACETYL) %>%
+#  arrange(desc(PBS_gt_ACETYL), desc(PBS)) %>%
+#  select(-PBS_gt_ACETYL)
+
+ligand_counts_wide <- ligand_counts_wide %>%
+  mutate(diff = PBS - ACETYL) %>%
+  arrange(desc(abs(diff))) %>%
+  select(-diff)
+
+max_val <- max(ligand_counts_wide$ACETYL, ligand_counts_wide$PBS)
+
+# Create radar data
+radar_data <- as.data.frame(rbind(rep(max_val, nrow(ligand_counts_wide)),   # max row
+  rep(0, nrow(ligand_counts_wide)),         # min row
+  ligand_counts_wide$ACETYL,
+  ligand_counts_wide$PBS))
+
+# Set proper column and row names
+colnames(radar_data) <- ligand_counts_wide$ligand
+rownames(radar_data) <- c("max", "min", "ACETYL", "PBS")
+
+# Step 5: Plot
+fmsb::radarchart(radar_data,
+                 axistype = 1,
+                 pcol = c("blue", "red"),
+                 plwd = 2,
+                 plty = 1,
+                 cglcol = "grey", cglty = 1,
+                 calcex = 0.7,
+                 axislabcol = "black",
+                 title = "Interaction Frequency")
+
+# Optional: Add legend
+legend("topright", legend = c("ACETYL", "PBS"),
+       col = c("blue", "red"), lty = 1, lwd = 2)
+
+# Plot without automatic axis labels
+fmsb::radarchart(radar_data,
+                 axistype = 0,  # no axis labels
+                 pcol = c("blue", "red"),
+                 plwd = 2,
+                 plty = 1,
+                 cglcol = "grey", cglty = 1,
+                 axislabcol = "black",
+                 vlcex = 1.2,
+                 title = "Number of target genes")
+
+# Add axis labels manually (optional and illustrative)
+axis_values <- pretty(c(10, 40), n = 3)
+for (v in axis_values) {
+  text(x = 0, y = v / max_val + 0.1, labels = round(v, 1), col = "black", cex = 0.8)
+}
+
+
+```
+
+#### Circos acetyl vs PBS {.tabset}
+
+##### Classical Circos Acetyl vs PBS
+
+```{r fig.height=10, fig.width=12}
+# Circos
+active_ligand_target_links_df <- best_upstream_ligands %>%
+  lapply(get_weighted_ligand_target_links,
+         geneset = nn_geneset,
+         ligand_target_matrix = ligand_target_matrix,
+         n = 250) %>% bind_rows()
+
+active_ligand_target_links_df <- active_ligand_target_links_df %>%
+  mutate(target_type = "MAIT cells")
+
+ligand_colors <- c("Multiple sources" = "brown",
+                   "neutro-specific" = "darkolivegreen")
+target_colors <- c("MAIT cells" = "lawngreen")
+
+# Create legend
+par(bg = "transparent")
+celltype_order <- unique(circos_links_diff$ligand_type) %>% sort() %>% .[. != "Multiple sources"] %>% c(., "Multiple sources")
+circos_legend <- ComplexHeatmap::Legend(
+  labels = celltype_order,
+  background = ligand_colors[celltype_order],
+  type = "point",
+  grid_height = unit(3, "mm"),
+  grid_width = unit(3, "mm"),
+  labels_gp = grid::gpar(fontsize = 7)
+  )
+circos_legend <- grid::grid.grabExpr(ComplexHeatmap::draw(circos_legend))
+
+vis_circos_obj <- prepare_circos_visualization(circos_links_diff,
+ ligand_colors = ligand_colors,
+ target_colors = target_colors,
+ celltype_order = NULL) 
+make_circos_plot(vis_circos_obj, transparency = T,  args.circos.text = list(cex = 0.6))
+P <- recordPlot()
+cowplot::plot_grid(P, circos_legend, rel_widths = c(1, 0.1))
+```
+
+##### Adapted Circos acetyl vs pbs
+
+```{r fig.height=10, fig.width=12, dpi= 600}
+target_gene_groups <- circos_links_diff %>%
+  group_by(target) %>%
+  summarize(
+    sources = list(unique(source))
+  ) %>%
+  mutate(
+    target_type = case_when(
+    sources == "ACETYL" ~ "ACETYL-Enriched Target",
+      sources == "PBS"  ~ "PBS-Enriched Target",
+      TRUE ~ "Shared Target"
+    )
+  )
+
+ligand_gene_groups <- circos_links_diff %>%
+  group_by(ligand) %>%
+  summarize(
+    sources = list(unique(source))
+  ) %>%
+  mutate(
+    ligand = paste0(ligand, "  "),
+    ligand_origin = case_when(
+      sources == "ACETYL" ~ "ACETYL-Enriched Ligand",
+      sources == "PBS"  ~ "PBS-Enriched Ligand",
+      TRUE ~ "Shared Ligand"))
+
+ligand_group_combined = list(unique(paste(circos_links_diff$source, circos_links_diff$ligand_type, sep = " | ")))
+  
+receptor_group_colors <- c("blue", "red", "purple") %>%
+  setNames(unique(target_gene_groups$target_type))
+
+ligand_group_colors <- c("red", "blue", "purple") %>%
+  setNames(unique(ligand_gene_groups$ligand_origin))
+
+ligand_colors <- c("Multiple sources" = "brown",
+                   "neutro-specific" = "darkolivegreen")
+
+active_ligand_target_links_df <- active_ligand_target_links_df %>%
+  mutate(target_type = "MAIT cells")
+
+target_colors <- rep("lawngreen", 3) %>% setNames(unique(target_gene_groups$target_type))
+
+circos_links_diff <- circos_links_diff %>%
+  mutate(
+    ligand_group_combined = paste(source, ligand_type, sep = " | ")
+  )
+
+vis_circos_obj2 <- prepare_circos_visualization(circos_links_diff %>% select(-target_type) %>%
+      inner_join(target_gene_groups, by="target"),
+                             ligand_colors = ligand_colors,
+                             target_colors = target_colors,
+                             widths = list(width_same_cell_same_ligand_type = 0.6,
+                                           width_different_cell = 4.5,
+                                           width_ligand_target = 12,
+                                           width_same_cell_same_target_type = 0.6))
+
+# Define the gene you want first
+priority_gene <- c("Cd82  ")
+vis_circos_obj2$order <- c(
+  priority_gene,
+  setdiff(vis_circos_obj2$order, priority_gene)
+)
+
+circos.par(gap.degree = vis_circos_obj2$gaps)
+chordDiagram(vis_circos_obj2$links_circle,
+             directional = 1,
+             transparency = 0.5,
+             order = vis_circos_obj2$order,
+             link.sort = TRUE,
+             link.decreasing = FALSE,
+             grid.col = vis_circos_obj2$ligand_colors,
+             diffHeight = 0.005,
+             direction.type = c("diffHeight", "arrows"),
+             link.arr.type = "big.arrow",
+             link.visible = vis_circos_obj2$links_circle$weight >=
+               attr(vis_circos_obj2$links_circle, "cutoff_include_all_ligands"),
+             annotationTrack = "grid",
+    # Add extra track for outer layer
+    preAllocateTracks = list(list(track.height = 0.025),
+                             list(track.height = 0.025),
+                             list(track.height = 0.2)))
+
+# Identify sectors used in plot
+valid_targets <- unique(vis_circos_obj2$links_circle$target)
+valid_ligands <- unique(vis_circos_obj2$links_circle$ligand)
+
+# Filter annotations to those present in plot
+target_gene_groups_filtered <- target_gene_groups %>%
+  filter(target %in% valid_targets)
+
+ligand_gene_groups_filtered <- ligand_gene_groups %>%
+  filter(ligand %in% valid_ligands)
+
+all_sectors <- get.all.sector.index()
+ligand_sectors <- intersect(all_sectors, ligand_gene_groups_filtered$ligand)
+target_sectors <- intersect(all_sectors, target_gene_groups_filtered$target)
+
+# we go back to the first track and customize sector labels
+circos.track(track.index = 3, panel.fun = function(x, y) {
+    circos.text(CELL_META$xcenter, CELL_META$ylim[1], CELL_META$sector.index,
+        facing = "clockwise", niceFacing = TRUE, adj = c(0, 0.55), cex = 0.6)
+}, bg.border = NA)
+
+
+# First outer track: target types
+for (target_group in unique(target_gene_groups_filtered$target_type)) {
+  highlight.sector(
+    sector.index = target_gene_groups_filtered %>%
+      filter(target_type == target_group) %>%
+      pull(target),
+    track.index = 1,
+    col = receptor_group_colors[target_group],
+    text = target_group,
+    cex = 0.8,
+    facing = "bending.inside",
+    niceFacing = TRUE,
+    text.vjust = "5mm"
+  )
+}
+
+# 2nd outer track: ligands types
+for (ligand_group in unique(ligand_gene_groups_filtered$ligand_origin)) {
+  sectors_to_highlight <- ligand_gene_groups_filtered %>%
+    filter(ligand_origin == ligand_group) %>%
+    pull(ligand) %>%
+    intersect(ligand_sectors)  # only existing ligand sectors
+  
+  if (length(sectors_to_highlight) > 0) {
+    highlight.sector(
+      sector.index = sectors_to_highlight,
+      track.index = 2,
+      col = ligand_group_colors[ligand_group],
+      text = ligand_group,
+      cex = 0.8,
+      facing = if (ligand_group == "Shared Ligand") "downward" else "bending.inside",
+      niceFacing = TRUE,
+      text.vjust = if (ligand_group == "Shared Ligand") "14mm" else "5mm"
+    )
+  }
+}
+
+```
+
+##### Deep Dive
+
+```{r}
+# Filter rows where ligand is IL23a
+Cd82_links <- combined %>%
+  filter(ligand == "Cd82")
+
+# Make sure we only have unique ligand-target-source combinations
+Cd82_links <- Cd82_links %>%
+  select(target, source) %>%
+  distinct()
+
+# Identify shared targets (appear in both CTRL and T1D)
+shared_targets <- Cd82_links %>%
+  group_by(target) %>%
+  summarise(n_sources = n_distinct(source), .groups = "drop") %>%
+  filter(n_sources > 1) %>%
+  pull(target)
+
+# Identify CTRL-specific targets (only appear in CTRL)
+acetyl_specific_targets <- Cd82_links %>%
+  filter(source == "ACETYL", !(target %in% shared_targets)) %>%
+  pull(target)
+
+# Show all targets of IL23a, grouped by source
+all_targets_by_source <- Cd82_links %>%
+  group_by(source) %>%
+  summarise(targets = list(unique(target)), .groups = "drop")
+
+cat(shared_targets, sep = "\n")
+cat(acetyl_specific_targets, sep = "\n")
+
+```
+
+### MAIT cells on macrophages {.tabset}
+
+
+
+
+
